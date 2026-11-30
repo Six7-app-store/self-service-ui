@@ -1,28 +1,47 @@
 # DHBW-App-Store im Self-Service-Portal
 
 Dieses Repository ergänzt `pfisterer/self-service-ui` um einen Bereich für den
-DHBW-App-Store. Der bestehende Vue-App-Store (`frontend/` im App-Store-Projekt)
-bleibt erhalten; was dieser Bereich nicht selbst kann, übergibt er per Link dorthin.
+DHBW-App-Store. Lehrende stellen Apps hier im Portal bereit und verwalten ihre
+Umgebungen, ohne in den bestehenden Vue-App-Store (`frontend/` im
+App-Store-Projekt) zu wechseln. Dorthin führt nur noch die App-Verwaltung.
 
 ## Umfang
 
 | Seite | Lehrende und Admins | Studierende |
 | --- | --- | --- |
 | `/app-store/apps` | Katalog mit Suche, Sichtbarkeitsfilter, Sortierung; Link „Apps verwalten“ | Katalog |
-| `/app-store/apps/:id` | Details und **Bereitstellen mit einem Klick** | Details und Hinweis, wo ihre Umgebungen erscheinen |
-| `/app-store/deployments` | „Deployments“: Status, Link „Deployment verwalten“ | „Meine Umgebungen“: Status, Link nach „My Access“ |
+| `/app-store/apps/:id` | Details, Changelog und **Bereitstellen** | Details, Changelog und Hinweis, wo ihre Umgebungen erscheinen |
+| `/app-store/deployments` | „Deployments“: Status, Link „Verwalten“ | „Meine Umgebungen“: Status, Details, Link nach „My Access“ |
+| `/app-store/deployments/:id` | Status mit Fortschritt, Version, Teams; als Eigentümer **Pausieren, Fortsetzen, Löschen** | Status, Version, Teams |
 | `/app-store/my-access` | „My Access“: **eigene Zugangsdaten** | „My Access“: **eigene Zugangsdaten** |
+| `/app-store/openstack` | „OpenStack-Zugang“: hinterlegen (`clouds.yaml`), testen, ersetzen, entfernen | – (nicht im Menü; die Seite erklärt, dass nur Lehrende sie brauchen) |
 
 Die Rolle kommt aus `GET /users/me` des App-Store-Backends. Das UI blendet nur
-aus, was das Backend ohnehin ablehnen würde (`role_required`); durchgesetzt wird
-die Rolle dort.
+aus, was das Backend ohnehin ablehnen würde (`role_required`,
+`deployment_operate_forbidden`); durchgesetzt wird die Rolle dort.
 
-**Bereitstellen mit einem Klick** heißt: Version und Name wählen, ohne Teams und
-ohne Eingaben. Vorher liest das UI die Variablen der gewählten Version
-(`GET /apps/:id/variables`). Verlangt die Version eine Eingabe ohne
-Standardwert, eine Datei oder Werte je Team oder Person, verweist es auf den
-Assistenten des bestehenden App-Stores. Fehlen OpenStack-Zugangsdaten (HTTP 412),
-führt ein Link zu deren Pflege.
+**Bereitstellen** heißt: Version wählen (mit den Release-Notes dieser Version
+als „Neu in …“), Namen vergeben, festlegen, wer Zugang bekommt, und die
+Eingaben der Version ausfüllen. Für den Zugang gibt es drei Varianten: nur die
+bereitstellende Person, eine gemeinsame Umgebung für die gewählten
+Studierenden eines Kurses (ein Team) oder eine Umgebung je Person (ein Team je
+Person). Teamnamen folgen dem bestehenden Assistenten (`Team-1`, `Team-2` …).
+
+Die Eingaben liest das UI aus den Variablen der Version
+(`GET /apps/:id/variables`). Pflichtangaben stehen oben, Variablen mit
+Standardwert unter „Erweiterte Einstellungen“. OpenStack-Ressourcen (Image,
+Flavor, Netz …) kommen aus dem eigenen Projekt (`/openstack-resources/*`):
+bei Einzelauswahl als Radio-Buttons, bei Mehrfachauswahl als Checkboxen; ist
+OpenStack nicht erreichbar, lässt sich der Wert eintippen. Dateien werden
+base64-kodiert mitgeschickt (höchstens 2 MB je Datei, wie im Backend). Eine
+Variable je Team oder je Person bekommt den eingegebenen Wert in jedem Slot;
+unterschiedliche Werte je Team bleiben dem bestehenden Assistenten vorbehalten.
+Fehlen OpenStack-Zugangsdaten (HTTP 412), führt ein Link auf
+`/app-store/openstack` im Portal.
+
+Löschen und das Entfernen des OpenStack-Zugangs fragen vorher nach. Der
+hervorgehobene Knopf ist dabei „Abbrechen“ und hat beim Öffnen den Fokus, damit
+Enter oder ein schneller Klick nichts löscht.
 
 **Zugangsdaten** stehen an genau einer Stelle: „My Access“. Die Seite fragt
 `GET /deployments/:id/my-access` für jedes Deployment ab, das fertig
@@ -33,19 +52,19 @@ Backend mit 403 oder 404, gehört das Deployment nicht der angemeldeten Person
 und wird ausgelassen – es wird nichts angezeigt, wofür sie nicht berechtigt ist;
 durchgesetzt wird das vom Backend. Passwörter bleiben bis zum Aufdecken maskiert.
 
-Weiterhin im bestehenden App-Store: Kurs- und Teamzuordnung, Eingaben und
-Dateien, App-Verwaltung, Freigaben, LTI und die Detailansicht eines Deployments
-für Lehrende. Es wird kein Vue-Code eingebettet.
+Weiterhin im bestehenden App-Store: App-Verwaltung und Freigaben, Kursverwaltung,
+LTI, individuelle Werte je Team und die Infrastruktur- und Log-Ansicht eines
+Deployments. Es wird kein Vue-Code eingebettet.
 
-Die Deployment-Liste aktualisiert sich alle 15 Sekunden, aber nur, solange ein
-Deployment noch in Bewegung ist (wartet, läuft, wird gelöscht, pausiert oder
-fortgesetzt).
+Die Deployment-Liste aktualisiert sich alle 15 Sekunden, die Detailseite alle
+5 Sekunden, aber nur, solange ein Deployment noch in Bewegung ist (wartet,
+läuft, wird gelöscht, pausiert oder fortgesetzt).
 
 React rendert die Oberfläche, Mantine liefert die Komponenten. Gebaut wird wie im
 Upstream mit Vite; der App-Store fügt keine eigene Build-Kette hinzu, damit
 Updates aus `pfisterer/self-service-ui` ohne Konflikte im Build übernommen werden.
 Der Code liegt unter `web/app-store/`: `api.js` (Client und reine Regeln),
-`queries.jsx` (Abfragen), je Seite eine Datei.
+`queries.jsx` (Abfragen), `deploy-form.jsx` (Bereitstellen), je Seite eine Datei.
 
 ## API und Anmeldung
 
@@ -65,7 +84,7 @@ Browser speichert keine Tokens; ein 401 öffnet den Dialog zur erneuten Anmeldun
 | `APP_STORE_ENABLED` | `true` (Standard) oder `false`; `false` blendet Reiter und Routen aus. Andere Werte verweigert der Container |
 | `APP_STORE_UPSTREAM` | `host:port` des App-Store-Backends, an das Caddy weiterleitet. **Pflicht**, solange der Bereich aktiv ist; es gibt bewusst keinen Standard |
 | `APP_STORE_BASE_URL` | Browser-Pfad der API, Standard `/api/app-store` |
-| `APP_STORE_FRONTEND_URL` | Adresse des bestehenden App-Stores für alle Übergaben. Leer zeigt einen Hinweis statt eines Links |
+| `APP_STORE_FRONTEND_URL` | Adresse des bestehenden App-Stores für „Apps verwalten“. Leer zeigt einen Hinweis statt eines Links |
 
 Im Helm-Chart heißen sie `selfServiceUI.appStore.{enabled, upstream, baseUrl,
 frontendUrl}`. Dort ist der Bereich standardmäßig aus, weil nur die Umgebung das
@@ -151,7 +170,8 @@ npm run test:e2e         # Browser-Tests
 
 Die Render-Tests (`web/app-store/app-store.test.jsx`) prüfen, dass jede Seite
 rendert und die Rolle bestimmt, was sie anbietet. Die Browser-Tests decken
-Navigation, direkte Unterseiten samt Reload, Suche, Bereitstellen, Zugangsdaten,
+Navigation, direkte Unterseiten samt Reload, Suche, Bereitstellen mit Wechsel auf
+die Detailseite, Zugangsdaten,
 Wiederholung fehlgeschlagener Anfragen und die mobile Darstellung ab. Beide laufen
 gegen abgefangene API-Antworten und ersetzen keinen Test des echten
 Keycloak-/Proxy-/Backend-Verbunds. Screenshots entstehen unter `test-results/`.

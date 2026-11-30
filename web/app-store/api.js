@@ -10,9 +10,24 @@ export const UNAUTHORIZED = 401;
 export const FORBIDDEN = 403;
 export const NOT_FOUND = 404;
 export const PRECONDITION_FAILED = 412;
+const NO_CONTENT = 204;
 
 // The backend's page size limit; `list` walks pages of this size.
 const PAGE_SIZE = 100;
+
+// The list endpoint of each `@openstack:<type>` marker.
+export const OS_RESOURCE_PATHS = {
+    network: 'networks',
+    subnet: 'subnets',
+    flavor: 'flavors',
+    image: 'images?status=active',
+    keypair: 'keypairs',
+    security_group: 'security-groups',
+    floating_ip_pool: 'floating-ip-pools',
+    volume: 'volumes',
+    router: 'routers',
+    availability_zone: 'availability-zones',
+};
 
 /**
  * createAppStoreApi returns the backend calls this UI makes.
@@ -41,6 +56,8 @@ export function createAppStoreApi({ baseUrl, onUnauthorized = () => {}, fetchImp
         });
         if (response.status === UNAUTHORIZED) onUnauthorized();
         if (!response.ok) throw await httpError(response);
+        // A delete answers 204 without a body: nothing to parse, and no error.
+        if (response.status === NO_CONTENT) return null;
         if (!response.headers.get('content-type')?.includes('application/json')) {
             throw new Error('App Store response is not JSON');
         }
@@ -66,8 +83,21 @@ export function createAppStoreApi({ baseUrl, onUnauthorized = () => {}, fetchImp
         appVariables: (appId, version, signal) =>
             request(`/apps/${id(appId)}/variables?version=${id(version)}`, { signal }),
         deployments: signal => list('/deployments/', signal),
+        deployment: (deploymentId, signal) => request(`/deployments/${id(deploymentId)}`, { signal }),
         myAccess: (deploymentId, signal) => request(`/deployments/${id(deploymentId)}/my-access`, { signal }),
         createDeployment: body => request('/deployments/', { method: 'POST', body }),
+        deleteDeployment: deploymentId => request(`/deployments/${id(deploymentId)}`, { method: 'DELETE' }),
+        pauseDeployment: deploymentId => request(`/deployments/${id(deploymentId)}/pause`, { method: 'POST' }),
+        resumeDeployment: deploymentId => request(`/deployments/${id(deploymentId)}/resume`, { method: 'POST' }),
+        courses: signal => list('/courses/', signal),
+        courseMembers: (courseId, signal) => request(`/courses/${id(courseId)}/users`, { signal }),
+        osResources: (osType, signal) => request(`/openstack-resources/${OS_RESOURCE_PATHS[osType]}`, { signal }),
+        credentials: signal => request('/me/openstack-credentials', { signal }),
+        saveCredentialsYaml: ({ cloudsYaml, cloudName }) => request('/me/openstack-credentials/from-yaml', {
+            method: 'PUT', body: { clouds_yaml: cloudsYaml, cloud_name: cloudName?.trim() || null },
+        }),
+        testCredentials: () => request('/me/openstack-credentials/test', { method: 'POST' }),
+        deleteCredentials: () => request('/me/openstack-credentials', { method: 'DELETE' }),
     };
 }
 
@@ -82,7 +112,7 @@ async function httpError(response) {
         detail = undefined;
     }
     const reason = typeof detail === 'object' && detail !== null ? detail.reason : undefined;
-    const message = typeof detail === 'string' ? detail : reason;
+    const message = typeof detail === 'string' ? detail : (detail?.message || reason);
     const error = new Error(message ? `App Store HTTP ${response.status}: ${message}` : `App Store HTTP ${response.status}`);
     error.status = response.status;
     error.reason = reason;
@@ -180,8 +210,21 @@ export function statusColor(status) {
     return 'gray';
 }
 
+/**
+ * deploymentActions says what the owner may do with a deployment in its
+ * current state. Nothing while it is still changing on its own; the backend
+ * refuses the rest anyway (409), this only keeps the buttons honest.
+ */
+export function deploymentActions(status) {
+    return {
+        pause: status === 'success' || status === 'resume_failed',
+        resume: status === 'paused' || status === 'pause_failed',
+        remove: !isTransitional(status) && status !== 'destroyed',
+    };
+}
+
 // ---------------------------------------------------------------------------
-// Deploying from this UI
+// Versions
 
 /**
  * versionOptions lists the tags a deployment can be created from, stable
@@ -197,26 +240,191 @@ export function versionOptions(versions, approvedVersions = []) {
 }
 
 /**
- * quickDeployBlocker says why an app cannot be deployed with one click, or
- * null when it can. One click means: no teams, no inputs. Anything the app
- * declares that needs a value — a required variable without default, a file
- * upload, a per-team or per-user value — needs the full wizard of the existing
- * App Store, so this returns 'inputs' and the view links there instead.
+ * releaseNotes is the changelog entry of one version: the release notes the
+ * repository holds for that tag (GitHub/GitLab release), its title when it
+ * says more than the tag, and when it was published.
  */
-export function quickDeployBlocker(variables) {
-    for (const v of variables ?? []) {
-        if (v.osType === 'file') return 'inputs';
-        if (v.varScope === 'team' || v.varScope === 'user') return 'inputs';
-        if (v.required && (v.default === undefined || v.default === null)) return 'inputs';
-    }
-    return null;
+export function releaseNotes(versions, tag) {
+    const entry = (versions ?? []).find(v => v && v.version === tag);
+    const notes = typeof entry?.description === 'string' ? entry.description.trim() : '';
+    const title = typeof entry?.name === 'string' && entry.name.trim() && entry.name !== tag ? entry.name.trim() : null;
+    return { notes, title, date: entry?.published_at || null };
 }
 
-// deploymentPayload is what POST /deployments/ receives for a one-click
-// deployment; the same shape the existing frontend's wizard sends with no
-// teams and no inputs.
-export function deploymentPayload({ name, appId, releaseTag }) {
-    return { name: name.trim(), appId, releaseTag, userInputVar: { tofu: {} }, teams: [] };
+// ---------------------------------------------------------------------------
+// Deploying from this UI
+
+// A variable's scope: one value for everything, one per team, one per person.
+export function variableScope(v) {
+    return v.varScope || v.osScope || 'all';
+}
+
+const isList = type => /^(list|set|tuple)/.test(type || '');
+
+/**
+ * fieldKind decides which control a variable gets in the deploy form:
+ * 'file', 'resource' (OpenStack list), 'select' (closed value set), 'bool',
+ * 'number', 'list' (comma-separated) or 'text'. A variable whose marker is
+ * broken falls back to text, as in the existing wizard.
+ */
+export function fieldKind(v) {
+    if (v.osType === 'file') return 'file';
+    if (v.osType && !v.markerError && OS_RESOURCE_PATHS[v.osType]) return 'resource';
+    if (Array.isArray(v.allowedValues) && v.allowedValues.length > 0) return 'select';
+    if (v.type === 'bool') return 'bool';
+    if (v.type === 'number') return 'number';
+    if (isList(v.type)) return 'list';
+    return 'text';
+}
+
+// A description for people: without the `@openstack:…` markers.
+export function cleanDescription(description) {
+    return (description || '').replace(/@openstack:[\w:-]+/g, '').replace(/\s{2,}/g, ' ').trim();
+}
+
+// The value a field starts with: the HCL default, shown the way its control edits it.
+function initialValue(v) {
+    const kind = fieldKind(v);
+    const d = v.default;
+    if (kind === 'file') return null;
+    if (kind === 'bool') return d === true || d === 'true';
+    const multi = kind === 'resource' && v.osMulti;
+    if (d === undefined || d === null) return multi ? [] : '';
+    if (Array.isArray(d)) return multi ? d.map(String) : d.join(', ');
+    if (typeof d === 'object') return JSON.stringify(d);
+    return multi ? [String(d)] : String(d);
+}
+
+export function initialValues(variables) {
+    return Object.fromEntries((variables ?? []).map(v => [v.name, initialValue(v)]));
+}
+
+const isEmpty = value => value === undefined || value === null
+    || (typeof value === 'string' && value.trim() === '')
+    || (Array.isArray(value) && value.length === 0);
+
+// Required variables first, so the form opens on what has to be filled in;
+// the rest have a default and sit under "advanced".
+export function splitVariables(variables) {
+    const required = [];
+    const optional = [];
+    for (const v of variables ?? []) (v.required ? required : optional).push(v);
+    return { required, optional };
+}
+
+/**
+ * teamsFor turns the chosen course members into the teams the backend takes:
+ * 'none' — no teams, an environment for the deploying person only;
+ * 'one' — everybody in one team; 'each' — a team per person. Team names
+ * follow the existing wizard (`Team-1`, `Team-2` …), because scoped values
+ * and the worker key by them.
+ */
+export function teamsFor(mode, members) {
+    const people = (members ?? []).filter(m => m && m.userId);
+    if (mode === 'none' || people.length === 0) return [];
+    if (mode === 'one') return [{ name: 'Team-1', userIds: people.map(m => String(m.userId)), members: people }];
+    return people.map((m, i) => ({ name: `Team-${i + 1}`, userIds: [String(m.userId)], members: [m] }));
+}
+
+// The slots of a variable: `all`, one per team, or `Team-username` per person.
+export function slotKeys(v, teams) {
+    const scope = variableScope(v);
+    if (scope === 'team') return teams.map(t => t.name);
+    if (scope === 'user') return teams.flatMap(t => t.members.map(m => `${t.name}-${m.username}`));
+    return ['all'];
+}
+
+/**
+ * missingInputs lists what keeps the form from being sent: required
+ * variables without a value (or file), and required team or person values
+ * while no students are chosen — there is nobody to give them to.
+ */
+export function missingInputs(variables, values, files, teams) {
+    const missing = [];
+    for (const v of variables ?? []) {
+        if (!v.required) continue;
+        if (variableScope(v) !== 'all' && teams.length === 0) {
+            missing.push({ name: v.name, reason: 'needsTeams' });
+        } else if (fieldKind(v) === 'file' ? !files?.[v.name] : isEmpty(values?.[v.name])) {
+            missing.push({ name: v.name, reason: 'required' });
+        }
+    }
+    return missing;
+}
+
+// One form value as OpenTofu takes it.
+function storable(v, value) {
+    const kind = fieldKind(v);
+    if (kind === 'number') return Number(value);
+    if (kind === 'bool') return Boolean(value);
+    if (kind === 'list') return String(value).split(',').map(x => x.trim()).filter(Boolean);
+    if (kind === 'resource' && v.osMulti && !Array.isArray(value)) return [value];
+    return value;
+}
+
+/**
+ * deploymentPayload is what POST /deployments/ receives — the same shape the
+ * existing frontend's wizard sends. Empty values are left out so the HCL
+ * default applies. A team or person variable gets the one value entered here
+ * in every slot (every team, or every person); a file the same way.
+ */
+export function deploymentPayload({ name, appId, releaseTag, variables = [], values = {}, files = {}, teams = [] }) {
+    const tofu = {};
+    const fileMap = {};
+    for (const v of variables) {
+        const scoped = variableScope(v) !== 'all';
+        if (scoped && teams.length === 0) continue;
+        const slots = scoped ? slotKeys(v, teams) : null;
+        if (fieldKind(v) === 'file') {
+            const file = files[v.name];
+            if (file) fileMap[v.name] = Object.fromEntries((slots ?? ['all']).map(slot => [slot, file]));
+            continue;
+        }
+        const value = values[v.name];
+        if (fieldKind(v) !== 'bool' && isEmpty(value)) continue;
+        const stored = storable(v, value);
+        tofu[v.name] = slots ? Object.fromEntries(slots.map(slot => [slot, stored])) : stored;
+    }
+    const payload = {
+        name: name.trim(),
+        appId,
+        releaseTag,
+        userInputVar: { tofu },
+        teams: teams.map(({ name: teamName, userIds }) => ({ name: teamName, userIds })),
+    };
+    if (Object.keys(fileMap).length > 0) payload.files = fileMap;
+    return payload;
+}
+
+// Upload limit per file, the same as the backend's.
+export const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+/** readFileForUpload turns a browser File into the backend's upload shape. */
+export async function readFileForUpload(file) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { name: file.name, content_b64: btoa(binary), size: file.size, content_type: file.type || null };
+}
+
+/**
+ * resourceOptions turns an OpenStack list into select options. The stored
+ * value is the name or the ID, as the variable's marker says (`osMode`); a
+ * closed value set (`allowedValues`) narrows the list.
+ */
+export function resourceOptions(v, items) {
+    const byId = v.osMode === 'id';
+    const allowed = Array.isArray(v.allowedValues) && v.allowedValues.length ? new Set(v.allowedValues.map(String)) : null;
+    const seen = new Set();
+    const options = [];
+    for (const item of items ?? []) {
+        const value = String((byId ? item.id : item.name || item.id) ?? '');
+        if (!value || seen.has(value) || (allowed && !allowed.has(value))) continue;
+        seen.add(value);
+        const label = item.name || item.id;
+        options.push({ value, label: byId && label !== value ? `${label} (${value.slice(0, 8)})` : label });
+    }
+    return options;
 }
 
 // ---------------------------------------------------------------------------

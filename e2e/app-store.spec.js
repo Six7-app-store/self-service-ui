@@ -1,8 +1,8 @@
 import { test, expect } from '@playwright/test';
 
 // Browser tests of the App Store section against intercepted API answers.
-// They cover navigation, direct reloads of sub-pages, the role split and the
-// one-click deployment — not the real Keycloak/proxy/backend chain.
+// They cover navigation, direct reloads of sub-pages, the role split and
+// deploying in the portal — not the real Keycloak/proxy/backend chain.
 
 const apps = [
     { appId: 'ubuntu', name: 'Ubuntu Desktop', description: 'Eine Linux-Arbeitsumgebung für Studium und Lehre.', releaseTag: 'v1.0', is_private: false, created_at: '2026-09-01' },
@@ -29,6 +29,7 @@ async function mockBackend(page, role) {
             '/apps/ubuntu/variables': [],
             '/deployments/': deployments,
             '/deployments/deployment-1/my-access': access,
+            '/deployments/new': { ...deployments[0], deploymentId: 'new', status: 'pending', app: { name: 'Ubuntu Desktop' }, user: { username: 'prof' }, teams: [] },
         };
         return path in answers ? route.fulfill({ json: answers[path] }) : route.fulfill({ status: 404, json: {} });
     });
@@ -53,11 +54,14 @@ test('teacher: catalog, search, details, one-click deploy and direct reload', as
     const deploy = page.getByRole('button', { name: 'Jetzt bereitstellen' });
     await expect(deploy).toBeEnabled();
     await deploy.click();
-    await expect(page).toHaveURL(/\/app-store\/deployments$/);
+    // The new environment opens in the portal, not in the other App Store.
+    await expect(page).toHaveURL(/\/app-store\/deployments\/new$/);
+    await expect(page.getByRole('heading', { name: 'Linux-Kurs' })).toBeVisible();
     expect(created).toEqual([{ name: 'Ubuntu Desktop', appId: 'ubuntu', releaseTag: 'v1.0', userInputVar: { tofu: {} }, teams: [] }]);
 
+    await page.getByRole('link', { name: 'Zurück zur Übersicht' }).click();
     await expect(page.getByText('Linux-Kurs')).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Deployment verwalten' })).toHaveAttribute('href', 'http://localhost:5173/deployments/deployment-1');
+    await expect(page.getByRole('link', { name: 'Verwalten' })).toHaveAttribute('href', '/app-store/deployments/deployment-1');
     expect(errors).toEqual([]);
 });
 

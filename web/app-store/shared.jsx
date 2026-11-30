@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Image, Loader, Paper, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import { Alert, Button, Group, Image, Loader, Modal, Paper, Stack, Text, ThemeIcon, Title } from '@mantine/core';
 import { AlertCircle, ExternalLink, Package } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '/providers/auth.jsx';
@@ -85,4 +85,26 @@ export function StateView({ query, children }) {
         );
     }
     return children;
+}
+
+/**
+ * ConfirmDialog asks before something that cannot be undone (deleting an
+ * environment, removing the OpenStack access). The safe way out is the
+ * highlighted button and has the focus when the dialog opens, so Enter or a
+ * hasty click never deletes anything; the destructive button stays subdued.
+ */
+export function ConfirmDialog({ opened, title, children, confirmLabel, onConfirm, onClose, busy = false }) {
+    const { t } = useTranslation();
+    const close = () => { if (!busy) onClose(); };
+    return (
+        <Modal opened={opened} onClose={close} title={title} centered closeOnClickOutside={!busy} closeOnEscape={!busy}>
+            <Stack gap="lg">
+                <div>{children}</div>
+                <Group justify="flex-end">
+                    <Button data-autofocus onClick={close} disabled={busy}>{t('appStore.confirm.cancel')}</Button>
+                    <Button variant="default" c="red" onClick={onConfirm} loading={busy}>{confirmLabel}</Button>
+                </Group>
+            </Stack>
+        </Modal>
+    );
 }

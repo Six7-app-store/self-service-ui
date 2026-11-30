@@ -142,3 +142,107 @@ export function useCreateDeployment({ onSuccess } = {}) {
         reportErrors: 'inline',
     });
 }
+
+/**
+ * useDeployment reads one deployment with its teams and latest task, and
+ * polls while it is still changing on its own (being set up, paused,
+ * deleted …), so the detail page follows without a reload.
+ */
+export function useDeployment(deploymentId) {
+    const api = useAppStoreApi();
+    const userKey = useUserKey();
+    return useQuery({
+        queryKey: [ROOT, userKey, 'deployment', deploymentId],
+        queryFn: ({ signal }) => api.deployment(deploymentId, signal),
+        enabled: Boolean(userKey && deploymentId),
+        retry: false,
+        refetchInterval: query => (isTransitional(query.state.data?.status) ? POLL_MS / 3 : false),
+    });
+}
+
+// The owner's actions on a deployment. Each one refreshes the list and the
+// detail; the errors (409 while something else runs, 403) show in the
+// shared dialog.
+function useDeploymentAction(call, deploymentId, { onSuccess } = {}) {
+    const api = useAppStoreApi();
+    const userKey = useUserKey();
+    return useApiMutation({
+        mutationFn: () => call(api, deploymentId),
+        invalidates: [[ROOT, userKey, 'deployments'], [ROOT, userKey, 'deployment', deploymentId]],
+        onSuccess,
+    });
+}
+
+export const useDeleteDeployment = (deploymentId, options) =>
+    useDeploymentAction((api, id) => api.deleteDeployment(id), deploymentId, options);
+export const usePauseDeployment = deploymentId =>
+    useDeploymentAction((api, id) => api.pauseDeployment(id), deploymentId);
+export const useResumeDeployment = deploymentId =>
+    useDeploymentAction((api, id) => api.resumeDeployment(id), deploymentId);
+
+// Courses and their members, for giving students access while deploying.
+// Rosters are staff data; the backend refuses them to students.
+export function useCourses({ enabled = true } = {}) {
+    const api = useAppStoreApi();
+    const userKey = useUserKey();
+    return useQuery({
+        queryKey: [ROOT, userKey, 'courses'],
+        queryFn: ({ signal }) => api.courses(signal),
+        enabled: Boolean(userKey) && enabled,
+        retry: false,
+        staleTime: 5 * 60 * 1000,
+    });
+}
+
+export function useCourseMembers(courseId) {
+    const api = useAppStoreApi();
+    const userKey = useUserKey();
+    return useQuery({
+        queryKey: [ROOT, userKey, 'course-members', courseId],
+        queryFn: ({ signal }) => api.courseMembers(courseId, signal),
+        enabled: Boolean(userKey && courseId),
+        retry: false,
+    });
+}
+
+// The user's own OpenStack project resources (images, flavors …) for one
+// `@openstack` variable. The backend caches them for a minute.
+export function useOsResources(osType) {
+    const api = useAppStoreApi();
+    const userKey = useUserKey();
+    return useQuery({
+        queryKey: [ROOT, userKey, 'os', osType],
+        queryFn: ({ signal }) => api.osResources(osType, signal),
+        enabled: Boolean(userKey && osType),
+        retry: false,
+        staleTime: 60 * 1000,
+    });
+}
+
+// The user's OpenStack access, masked (the backend never returns the secret).
+export function useCredentials() {
+    const api = useAppStoreApi();
+    const userKey = useUserKey();
+    return useQuery({
+        queryKey: [ROOT, userKey, 'credentials'],
+        queryFn: ({ signal }) => api.credentials(signal),
+        enabled: Boolean(userKey),
+        retry: false,
+    });
+}
+
+function useCredentialsMutation(mutationFn, options = {}) {
+    const api = useAppStoreApi();
+    const userKey = useUserKey();
+    return useApiMutation({
+        mutationFn: variables => mutationFn(api, variables),
+        // Resources depend on the project the access points to.
+        invalidates: [[ROOT, userKey, 'credentials'], [ROOT, userKey, 'os']],
+        ...options,
+    });
+}
+
+export const useSaveCredentials = options =>
+    useCredentialsMutation((api, body) => api.saveCredentialsYaml(body), { reportErrors: 'inline', ...options });
+export const useTestCredentials = () => useCredentialsMutation(api => api.testCredentials());
+export const useDeleteCredentials = () => useCredentialsMutation(api => api.deleteCredentials());

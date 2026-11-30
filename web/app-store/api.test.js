@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-    accessDenied, accessEntries, createAppStoreApi, deploymentPayload, filterApps, frontendLink, isStaff, plainSummary,
-    isDeployed, quickDeployBlocker, statusColor, versionOptions,
+    accessDenied, accessEntries, cleanDescription, createAppStoreApi, deploymentActions, deploymentPayload, fieldKind,
+    filterApps, frontendLink, initialValues, isStaff, missingInputs, plainSummary, isDeployed, releaseNotes,
+    resourceOptions, statusColor, teamsFor, versionOptions,
 } from './api.js';
 
 const json = (data, init = {}) => new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' }, ...init });
@@ -97,17 +98,118 @@ describe('one-click deployment', () => {
         expect(versionOptions([], ['v1']).map(v => v.value)).toEqual(['v1']);
     });
 
-    it('allows variables that have a default, and nothing that needs input', () => {
-        expect(quickDeployBlocker([])).toBeNull();
-        expect(quickDeployBlocker([{ name: 'size', required: false, default: 'm1.small' }])).toBeNull();
-        expect(quickDeployBlocker([{ name: 'pw', required: true }])).toBe('inputs');
-        expect(quickDeployBlocker([{ name: 'cfg', osType: 'file', required: false }])).toBe('inputs');
-        expect(quickDeployBlocker([{ name: 'per', varScope: 'team', required: false, default: '' }])).toBe('inputs');
-    });
-
     it('sends what the existing wizard sends without teams and inputs', () => {
         expect(deploymentPayload({ name: '  Linux ', appId: 'a', releaseTag: 'v1.0' }))
             .toEqual({ name: 'Linux', appId: 'a', releaseTag: 'v1.0', userInputVar: { tofu: {} }, teams: [] });
+    });
+
+    it('reads the changelog entry of a version from its release', () => {
+        const versions = [{ version: 'v2', name: 'Python 3.12', description: ' - neu \n', published_at: '2026-10-01' }, { version: 'v1', name: 'v1' }];
+        expect(releaseNotes(versions, 'v2')).toEqual({ notes: '- neu', title: 'Python 3.12', date: '2026-10-01' });
+        expect(releaseNotes(versions, 'v1')).toEqual({ notes: '', title: null, date: null });
+        expect(releaseNotes(versions, 'gone').notes).toBe('');
+    });
+});
+
+describe('deploying in the portal', () => {
+    const members = [
+        { userId: 'u1', username: 'anna' },
+        { userId: 'u2', username: 'ben' },
+    ];
+
+    it('picks a control for every kind of variable', () => {
+        expect(fieldKind({ type: 'string', osType: 'file' })).toBe('file');
+        expect(fieldKind({ type: 'string', osType: 'image' })).toBe('resource');
+        expect(fieldKind({ type: 'string', osType: 'image', markerError: { message: 'x' } })).toBe('text');
+        expect(fieldKind({ type: 'string', allowedValues: ['a', 'b'] })).toBe('select');
+        expect(fieldKind({ type: 'bool' })).toBe('bool');
+        expect(fieldKind({ type: 'number' })).toBe('number');
+        expect(fieldKind({ type: 'list(string)' })).toBe('list');
+        expect(fieldKind({ type: 'string' })).toBe('text');
+    });
+
+    it('starts every field at its default', () => {
+        expect(initialValues([
+            { name: 'size', type: 'number', default: 2 },
+            { name: 'debug', type: 'bool', default: false },
+            { name: 'tags', type: 'list(string)', default: ['a', 'b'] },
+            { name: 'nets', type: 'list(string)', osType: 'network', osMulti: true, default: null },
+            { name: 'pw', type: 'string', required: true },
+        ])).toEqual({ size: '2', debug: false, tags: 'a, b', nets: [], pw: '' });
+    });
+
+    it('builds teams like the existing wizard', () => {
+        expect(teamsFor('none', members)).toEqual([]);
+        expect(teamsFor('one', members).map(t => [t.name, t.userIds])).toEqual([['Team-1', ['u1', 'u2']]]);
+        expect(teamsFor('each', members).map(t => [t.name, t.userIds])).toEqual([['Team-1', ['u1']], ['Team-2', ['u2']]]);
+        expect(teamsFor('each', [])).toEqual([]);
+    });
+
+    it('says what is still missing', () => {
+        const variables = [
+            { name: 'pw', type: 'string', required: true },
+            { name: 'cfg', type: 'string', osType: 'file', required: true },
+            { name: 'login', type: 'string', varScope: 'user', required: true },
+            { name: 'opt', type: 'string', required: false },
+        ];
+        expect(missingInputs(variables, { pw: ' ' }, {}, []).map(m => [m.name, m.reason]))
+            .toEqual([['pw', 'required'], ['cfg', 'required'], ['login', 'needsTeams']]);
+        expect(missingInputs(variables, { pw: 'x', login: 'y' }, { cfg: { name: 'a' } }, teamsFor('one', members))).toEqual([]);
+    });
+
+    it('sends values, scoped values per slot and files', () => {
+        const teams = teamsFor('each', members);
+        const file = { name: 'a.txt', content_b64: 'YQ==', size: 1, content_type: 'text/plain' };
+        const payload = deploymentPayload({
+            name: 'Kurs', appId: 'a', releaseTag: 'v1', teams,
+            variables: [
+                { name: 'count', type: 'number' },
+                { name: 'debug', type: 'bool' },
+                { name: 'empty', type: 'string' },
+                { name: 'tags', type: 'list(string)' },
+                { name: 'team_pw', type: 'string', varScope: 'team' },
+                { name: 'user_pw', type: 'string', varScope: 'user' },
+                { name: 'cfg', type: 'string', osType: 'file', osScope: 'all' },
+            ],
+            values: { count: '3', debug: false, empty: '', tags: 'a, b,', team_pw: 's', user_pw: 'u' },
+            files: { cfg: file },
+        });
+        expect(payload.userInputVar.tofu).toEqual({
+            count: 3,
+            debug: false,
+            tags: ['a', 'b'],
+            team_pw: { 'Team-1': 's', 'Team-2': 's' },
+            user_pw: { 'Team-1-anna': 'u', 'Team-2-ben': 'u' },
+        });
+        expect(payload.files).toEqual({ cfg: { all: file } });
+        expect(payload.teams).toEqual([{ name: 'Team-1', userIds: ['u1'] }, { name: 'Team-2', userIds: ['u2'] }]);
+    });
+
+    it('leaves scoped values out while there are no teams', () => {
+        const payload = deploymentPayload({
+            name: 'x', appId: 'a', releaseTag: 'v1',
+            variables: [{ name: 'team_pw', type: 'string', varScope: 'team' }], values: { team_pw: 's' },
+        });
+        expect(payload.userInputVar.tofu).toEqual({});
+    });
+
+    it('offers OpenStack resources by name or ID, narrowed to the allowed ones', () => {
+        const items = [{ id: 'id-1111-aaaa', name: 'Ubuntu 24.04' }, { id: 'id-2222', name: 'Debian' }, { id: 'id-3', name: 'Ubuntu 24.04' }];
+        expect(resourceOptions({ osMode: 'name' }, items).map(o => o.value)).toEqual(['Ubuntu 24.04', 'Debian']);
+        expect(resourceOptions({ osMode: 'id' }, items)[0]).toEqual({ value: 'id-1111-aaaa', label: 'Ubuntu 24.04 (id-1111-)' });
+        expect(resourceOptions({ allowedValues: ['Debian'] }, items).map(o => o.value)).toEqual(['Debian']);
+    });
+
+    it('drops the @openstack markers from descriptions', () => {
+        expect(cleanDescription('Basis-Image @openstack:image:name für die VM')).toBe('Basis-Image für die VM');
+        expect(cleanDescription(undefined)).toBe('');
+    });
+
+    it('offers only the actions a state allows', () => {
+        expect(deploymentActions('success')).toEqual({ pause: true, resume: false, remove: true });
+        expect(deploymentActions('paused')).toEqual({ pause: false, resume: true, remove: true });
+        expect(deploymentActions('running')).toEqual({ pause: false, resume: false, remove: false });
+        expect(deploymentActions('failed').remove).toBe(true);
     });
 });
 

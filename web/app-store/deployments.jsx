@@ -4,7 +4,7 @@ import { Badge, Box, Button, Group, Paper, Stack, Table, Text, Title } from '@ma
 import { KeyRound, RefreshCw, Server } from 'lucide-react';
 import { statusColor } from './api.js';
 import { useApps, useDeployments, useRole } from './queries.jsx';
-import { EmptyState, LegacyLink, StateView } from './shared.jsx';
+import { EmptyState, StateView } from './shared.jsx';
 
 function DeploymentRow({ deployment, appName, staff }) {
     const { t, i18n } = useTranslation();
@@ -27,17 +27,18 @@ function DeploymentRow({ deployment, appName, staff }) {
             </Table.Td>
             <Table.Td>{deployment.created_at ? new Date(deployment.created_at).toLocaleDateString(i18n.language) : '–'}</Table.Td>
             <Table.Td>
-                {staff ? (
-                    <LegacyLink path={`/deployments/${encodeURIComponent(deployment.deploymentId)}`} size="xs" variant="subtle">
-                        {t('appStore.openDeployment')}
-                    </LegacyLink>
-                ) : (
-                    // Credentials live in one place, My Access, not in a
-                    // dialog per row.
-                    <Button component={Link} href="/my-access" size="xs" variant="light" leftSection={<KeyRound size={14} />}>
-                        {t('appStore.access.show')}
+                {/* Details for everyone, in the portal; credentials live in
+                    one place, My Access, not in a dialog per row. */}
+                <Group gap="xs" justify="flex-end" wrap="nowrap">
+                    <Button component={Link} href={`/deployments/${encodeURIComponent(deployment.deploymentId)}`} size="xs" variant="subtle">
+                        {t(staff ? 'appStore.openDeployment' : 'appStore.details')}
                     </Button>
-                )}
+                    {!staff && (
+                        <Button component={Link} href="/my-access" size="xs" variant="light" leftSection={<KeyRound size={14} />}>
+                            {t('appStore.access.show')}
+                        </Button>
+                    )}
+                </Group>
             </Table.Td>
         </Table.Tr>
     );

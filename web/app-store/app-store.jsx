@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Anchor, Container, Stack, Title } from '@mantine/core';
 import { AppDetail } from './app-detail.jsx';
 import { Catalog } from './catalog.jsx';
+import { OpenStackAccess } from './credentials.jsx';
+import { DeploymentDetail } from './deployment-detail.jsx';
 import { Deployments } from './deployments.jsx';
 import { MyAccess } from './my-access.jsx';
 
@@ -18,7 +20,9 @@ export function AppStore() {
                 <Route path="/apps" component={Catalog} />
                 <Route path="/apps/:id" component={AppDetail} />
                 <Route path="/deployments" component={Deployments} />
+                <Route path="/deployments/:id" component={DeploymentDetail} />
                 <Route path="/my-access" component={MyAccess} />
+                <Route path="/openstack" component={OpenStackAccess} />
                 <Route>
                     <Stack>
                         <Title order={2}>{t('app.notFound')}</Title>

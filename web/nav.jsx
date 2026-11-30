@@ -108,7 +108,10 @@ export function useNav() {
                 // For everyone: a teacher can hold an account in an
                 // environment too. The page shows only the user's own.
                 { label: t('appStore.myAccess'), href: '/app-store/my-access' },
-            ],
+                // Staff deploy into their own OpenStack project, so they keep
+                // the access to it here, without leaving the portal.
+                appStoreStaff && { label: t('appStore.openstack.nav'), href: '/app-store/openstack' },
+            ].filter(Boolean),
         },
     ].filter(Boolean).map(s => ({ ...s, href: s.href ?? s.items[0]?.href ?? '/' }));
 
